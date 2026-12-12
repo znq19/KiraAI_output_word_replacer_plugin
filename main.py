@@ -347,6 +347,35 @@ def _is_shape_word(ch: str) -> bool:
     return ch.isalnum()
 
 
+# 不用空格分词的书写系统（汉 / 假名 / 谚文）。在这类文字里，「前一个字紧挨着」
+# 通常意味着**上一个词**，而不是同一个词的一部分：
+#   「这局我认」= 这局 + 我认    ← 「局」属于上一个词，不能据此判断「我认」被粘连
+# 反过来，拉丁文这类**用空格分词**的文字里，字母紧挨着往往就是同一个词：
+#   「bobcat」= bob + cat        ← 前面的 b 说明 cat 被粘连，应当拦下
+_CJK_RANGES = (
+    (0x3040, 0x30FF),   # 平假名 / 片假名
+    (0x3400, 0x4DBF),   # 汉字扩展 A
+    (0x4E00, 0x9FFF),   # 汉字基本区
+    (0xF900, 0xFAFF),   # 兼容汉字
+    (0xAC00, 0xD7AF),   # 谚文音节
+    (0x1100, 0x11FF),   # 谚文字母
+    (0x20000, 0x2FA1F), # 汉字扩展 B~F
+)
+
+
+def _is_cjk(ch: str) -> bool:
+    """这个字符是否属于「不用空格分词」的文字（汉字/假名/谚文）。"""
+    if not ch:
+        return False
+    code = ord(ch)
+    if code < 0x1100:
+        return False                     # ASCII / 拉丁扩展：最常见的分支，先短路
+    for lo, hi in _CJK_RANGES:
+        if lo <= code <= hi:
+            return True
+    return False
+
+
 def _prev_cluster(text: str, i: int) -> int:
     """返回**结束于 i** 的那个字簇的起始下标；没有可回退的簇时返回 i。"""
     j = i - 1
@@ -540,6 +569,20 @@ def _match_shape_backward(tokens: list[tuple[str, Any]], text: str, i: int) -> b
 
 # 删除时「相邻标点」的边界：Markdown 元字符不要吃，否则会把加粗/斜体/代码带坏
 _EAT_SPACE_CHARS = " \t\u3000\u00a0"
+# 明确**不**吃掉的行分隔符：吃掉会把两行粘成一行
+_EAT_SPACE_STOP = "\n\r\v\f\u2028\u2029"
+
+
+def _is_eat_space(ch: str) -> bool:
+    """是否算「可吃掉的空白」。
+
+    不能只认 " \\t 全角 NBSP"：从网页/PDF 复制来的文本常带细空格 \u2009、
+    en/em 空格 \u2002\u2003、窄 NBSP \u202f 等，只认前几个会留下看不见的残渣。
+    这里用 ``str.isspace()`` 兜住全部 Unicode 空白，但**排除换行**（会把两行粘起来）。
+    """
+    if not ch or ch in _EAT_SPACE_STOP:
+        return False
+    return ch in _EAT_SPACE_CHARS or ch.isspace()
 _EAT_PUNCT_EXCLUDE = frozenset("*_~`#")
 
 
@@ -557,6 +600,21 @@ _EAT_PAIRS = {
 }
 # 左右同形的引号（" 与 '）：既可能开也可能合，单独一侧一律不吃。
 _EAT_AMBIGUOUS = frozenset("\"'")
+
+
+def _is_open_bracket(ch: str) -> bool:
+    """开括号类（Unicode Ps=起始标点 / Pi=起始引号）。
+
+    不靠硬编码表：``〘`` ``〖`` ``〔`` ``｛`` 这些冷门括号同样要覆盖，
+    否则会遇到「只吃左半边、留下一个孤零零的右括号」——实测
+    ``我认〖abc〗`` → ``abc〗``。
+    """
+    return bool(ch) and unicodedata.category(ch) in ("Ps", "Pi")
+
+
+def _is_close_bracket(ch: str) -> bool:
+    """闭括号类（Pe=结束标点 / Pf=结束引号）。"""
+    return bool(ch) and unicodedata.category(ch) in ("Pe", "Pf")
 
 
 def _split_rule(line: str) -> tuple[str | None, str | None]:
@@ -1736,43 +1794,70 @@ class OutputRewriterPlugin(BasePlugin):
         return False
 
     def _guard_hit(self, text: str, start: int, end: int) -> bool:
-        """粗粒度词边界守卫：紧邻「字」就不改（默认关）。"""
-        if start > 0 and _is_shape_word(text[start - 1]):
-            return True
-        return end < len(text) and _is_shape_word(text[end])
+        """粗粒度词边界守卫：紧邻「字」就不改（默认关）。
+
+        两侧规则**不一样**，这一点很关键：
+
+        * **后面**紧挨着字 ⇒ 一定拦。这正是本功能的目的：
+          「我认」后面跟「为/识/罪/了」时就该放过（我认为 / 我认识 / 我认了）。
+        * **前面**紧挨着字 ⇒ 只在**用空格分词**的文字里拦（拉丁字母等）：
+          「bobcat」里的 cat 确实被粘住了。
+          但**汉字/假名/谚文不用空格分词**，前一个字通常属于**上一个词**：
+          「这局我认」= 这局 + 我认。把中文也按拉丁文规则处理，会导致
+          「X我认」这种再正常不过的写法全部失效（线上实测：整句原样输出）。
+        """
+        # 后侧紧挨着字：先排除「连着两次出现」的情形。
+        # 「我认我认」是**两段**原词，不是「我认」被粘连；此时后面那个字
+        # 恰好是下一处命中的开头（「我」+「认」）。若这里也拦，就会出现
+        # 只删掉后一个、前一个留着的怪现象（实测「我认我认」→「我认」）。
+        if end < len(text) and _is_shape_word(text[end]):
+            if self._rule_pattern is None or self._rule_pattern.match(text, end) is None:
+                return True
+        if start > 0:
+            lead = text[start - 1]
+            # 只有「同一个词可能被切开」时才拦：前一个字与命中的首字都属于
+            # 用空格分词的文字（例如 bobcat 里的 cat）。
+            # 两种文字混排（"wc我认" / "我a我认"）必然是**两个不同的词**，
+            # 拉丁字母不会粘在汉字上，所以照常替换。
+            if (_is_shape_word(lead) and not _is_cjk(lead)
+                    and not _is_cjk(text[start])):
+                return True
+        return False
 
     def _widen_for_delete(self, text: str, start: int, end: int) -> tuple[int, int]:
         """删除时清理残留：向两侧吃掉连续空白（可选再吃一个标点）。"""
         n = len(text)
         if self._eat_space:
-            while start > 0 and text[start - 1] in _EAT_SPACE_CHARS:
+            while start > 0 and _is_eat_space(text[start - 1]):
                 start -= 1
-            while end < n and text[end] in _EAT_SPACE_CHARS:
+            while end < n and _is_eat_space(text[end]):
                 end += 1
         if self._eat_punct:
             # ① 先看「成对标点夹住原词」：『（我认）』『「我认」』整套吃掉。
             left = text[start - 1] if start > 0 else ""
             right = text[end] if end < n else ""
-            if _EAT_PAIRS.get(left) == right and right:
+            paired = bool(right) and (
+                _EAT_PAIRS.get(left) == right
+                or (_is_open_bracket(left) and _is_close_bracket(right)))
+            if paired:
                 start -= 1
                 end += 1
-                while start > 0 and text[start - 1] in _EAT_SPACE_CHARS:
+                while start > 0 and _is_eat_space(text[start - 1]):
                     start -= 1
-                while end < n and text[end] in _EAT_SPACE_CHARS:
+                while end < n and _is_eat_space(text[end]):
                     end += 1
                 return start, end
-            # ② 否则两侧各最多吃一个**普通**标点：成对标点的左/右半边都不吃
+            # ② 否则两侧各最多吃一个**普通**标点：任何括号的左/右半边都不单独吃
             #    （否则会留下配不上对的一半，『我认（abc）』→『abc）』）。
-            pairs = set(_EAT_PAIRS) | set(_EAT_PAIRS.values())
-            if start > 0 and _is_eatable_punct(left) and left not in pairs \
-                    and left not in _EAT_AMBIGUOUS:
+            if start > 0 and _is_eatable_punct(left) and not _is_open_bracket(left) \
+                    and not _is_close_bracket(left) and left not in _EAT_AMBIGUOUS:
                 start -= 1
-                while start > 0 and text[start - 1] in _EAT_SPACE_CHARS:
+                while start > 0 and _is_eat_space(text[start - 1]):
                     start -= 1
-            if end < n and _is_eatable_punct(right) and right not in pairs \
-                    and right not in _EAT_AMBIGUOUS:
+            if end < n and _is_eatable_punct(right) and not _is_open_bracket(right) \
+                    and not _is_close_bracket(right) and right not in _EAT_AMBIGUOUS:
                 end += 1
-                while end < n and text[end] in _EAT_SPACE_CHARS:
+                while end < n and _is_eat_space(text[end]):
                     end += 1
         return start, end
 
