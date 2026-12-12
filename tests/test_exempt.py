@@ -211,6 +211,27 @@ def main():
             "exemptions": ["我认/我认同"]})
     check("守卫 + 豁免并存", body(run(p, "我认同")) == "我认同")
 
+    # 中文没有词分隔符：前一个字属于上一个词，不能算「粘连」
+    p = mk({"replacements": ["我认/"], "word_boundary_guard": True})
+    check("守卫不拦「这局我认」", body(run(p, "这局我认")) == "这局", body(run(p, "这局我认")))
+    check("守卫不拦「行 这局我认 是」",
+          body(run(p, "行 这局我认 是")) == "行 这局 是", body(run(p, "行 这局我认 是")))
+    check("守卫仍拦「我认为」", body(run(p, "我认为")) == "我认为")
+    check("守卫仍拦「我认了」", body(run(p, "我认了")) == "我认了")
+    # 中英混排：拉丁字母不会粘在汉字上，必然是两个字/词
+    check("守卫不拦「wc我认」", body(run(p, "wc我认")) == "wc", body(run(p, "wc我认")))
+    check("守卫不拦「我a我认」", body(run(p, "我a我认")) == "我a", body(run(p, "我a我认")))
+    pe = mk({"replacements": ["我认/"], "word_boundary_guard": True,
+             "eat_adjacent_on_delete": "空白＋相邻标点"})
+    check("守卫不拦「我a 我认」（空格一并吃掉）",
+          body(run(pe, "我a 我认")) == "我a", body(run(pe, "我a 我认")))
+
+    # 用空格分词的文字：前一个字母说明被粘连，仍要拦
+    p = mk({"replacements": ["cat/dog"], "word_boundary_guard": True})
+    check("拉丁文守卫仍拦 bobcat", body(run(p, "bobcat")) == "bobcat", body(run(p, "bobcat")))
+    check("拉丁文独立词照常替换", body(run(p, "cat")) == "dog")
+    check("拉丁文词尾拼接仍拦 cats", body(run(p, "cats")) == "cats")
+
     print("[14] 删除清理三档")
     p = mk({"replacements": ["我认/"]})
     check("不吃：留下空格", body(run(p, "说的对 我认")) == "说的对 ")
@@ -227,6 +248,28 @@ def main():
     check("吃标点：落单的左括号保留（不成对）", body(run(p, "（我认")) == "（")
     check("吃标点：不吞上一句的收尾引号", body(run(p, '"你好。"我认')) == '"你好。"')
     check("吃标点：两侧普通标点各吃一个", body(run(p, "第一点，我认，第二点")) == "第一点第二点")
+
+    # 各种 Unicode 空白都要吃掉（网页/PDF 复制常见细空格、en/em 空格）
+    for _name, _cp in (("半角", 0x20), ("全角", 0x3000), ("NBSP", 0xA0),
+                       ("thin", 0x2009), ("en", 0x2002), ("em", 0x2003),
+                       ("narrow-nbsp", 0x202F), ("math", 0x205F)):
+        check(f"吃空白：{_name}",
+              body(run(p, "这局" + chr(_cp) + "我认")) == "这局",
+              repr(body(run(p, "这局" + chr(_cp) + "我认"))))
+    # 但**不能**吃换行（会把两行粘起来）
+    for _name, _cp in (("\\n", 0x0A), ("行分隔", 0x2028)):
+        check(f"不吃换行：{_name}",
+              "我认" not in body(run(p, "这局" + chr(_cp) + "我认"))
+              and body(run(p, "这局" + chr(_cp) + "我认")).endswith(chr(_cp)),
+              repr(body(run(p, "这局" + chr(_cp) + "我认"))))
+    # 冷门成对括号：内容在括号里时不能只吃左半边
+    for _ch in ("〖abc〗", "〔abc〕", "〘abc〙", "｛abc｝", "〈abc〉"):
+        check(f"括号不残缺：{_ch}",
+              body(run(p, "我认" + _ch)) == _ch,
+              repr(body(run(p, "我认" + _ch))))
+    # 成对夹住原词时整套吃掉
+    check("成对标点夹住（方头括号）", body(run(p, "这局〖我认〗")) == "这局")
+    check("成对标点夹住（六角括号）", body(run(p, "这局〔我认〕")) == "这局")
     check("吃标点：括号里的内容不动", body(run(p, "我认（abc）")) == "（abc）")
     check("吃标点：括号里的内容不动（在前）", body(run(p, "（abc）我认")) == "（abc）")
     p = mk({"replacements": ["星月/星师傅"], "eat_adjacent_on_delete": "空白＋相邻标点"})
