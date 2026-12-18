@@ -47,10 +47,22 @@ def check(name, cond, detail=""):
         print(f"  ✗ {name}" + (f"  {detail}" if detail else ""))
 
 
+def _acc_early_sent_path():
+    candidates = [os.environ.get("KIRA_ACCELERATOR_DIR", ""),
+                  "/var/minis/workspace/market_audit/KiraAI_accelerator_plugin",
+                  str(Path(ROOT).parent / "KiraAI_accelerator_plugin")]
+    for item in candidates:
+        if item:
+            path = Path(item) / "early_sent.py"
+            if path.is_file():
+                return path
+    return None
+
+
 def load_acc_early_sent():
     """加载真实 acc 的剥离实现（纯函数模块，不依赖插件包相对导入）。"""
-    path = Path("/var/minis/workspace/market_audit/KiraAI_accelerator_plugin/early_sent.py")
-    if not path.is_file():
+    path = _acc_early_sent_path()
+    if path is None:
         return None
     spec = importlib.util.spec_from_file_location("acc_early_sent_probe", path)
     mod = importlib.util.module_from_spec(spec)
@@ -145,7 +157,7 @@ def main():
 
     print("[3] 真 strip_by_content：台账与正文一致 ⇒ 整段剥掉（不重复）")
     if strip is None:
-        check("acc early_sent 可加载", False, "未找到 early_sent.py")
+        print("  -    跳过 acc early_sent 剥离锚定（未找到 early_sent.py，可设 KIRA_ACCELERATOR_DIR）")
     else:
         acc3 = FakeAcc()
         p3 = make_plugin(acc3)

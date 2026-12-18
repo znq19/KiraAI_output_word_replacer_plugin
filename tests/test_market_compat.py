@@ -22,7 +22,17 @@ os.chdir(WORK)
 os.makedirs(os.path.join(WORK, "data"), exist_ok=True)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-MARKET = Path("/var/minis/workspace/market_audit")
+def _find_market():
+    candidates = [os.environ.get("KIRA_PEERS_DIR", ""),
+                  os.environ.get("KIRA_MARKET_AUDIT", ""),
+                  "/var/minis/workspace/market_audit",
+                  str(Path(ROOT).parent / "market_audit")]
+    for item in candidates:
+        if item and Path(item).is_dir():
+            return Path(item)
+    return None
+
+MARKET = _find_market()
 sys.path.insert(0, ROOT)
 
 PASS = 0
@@ -64,6 +74,9 @@ def hooks_of(module_name):
 
 
 def main():
+    if MARKET is None:
+        print("SKIP: 未找到市场插件对照目录 market_audit（可设 KIRA_PEERS_DIR 指定）；跳过共存集成测试")
+        return
     import core.plugin.manager as M
     import main as owr
 
