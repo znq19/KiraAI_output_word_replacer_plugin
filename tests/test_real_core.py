@@ -109,8 +109,16 @@ def main():
     check("无残留标点", "，。" not in text, text)
 
     print("[5] 与 xmlfixer 共存")
-    xml_root = Path("/var/minis/workspace/xmlfixer")
-    if (xml_root / "main.py").is_file():
+    xml_root = None
+    candidates = [os.environ.get("KIRA_XMLFIXER_DIR", ""),
+                  "/var/minis/workspace/xmlfixer",
+                  str(Path(ROOT).parent / "KiraAI_xml_tag_fixer_plugin"),
+                  str(Path(ROOT).parent / "xmlfixer")]
+    for candidate in candidates:
+        if candidate and (Path(candidate) / "main.py").is_file():
+            xml_root = Path(candidate)
+            break
+    if xml_root is not None:
         shutil.copytree(xml_root, plugins_root / "xmlfixer",
                         ignore=shutil.ignore_patterns("__pycache__", ".git"))
         xid = asyncio.run(mgr.load_plugin_from_dir(plugins_root / "xmlfixer"))
@@ -118,7 +126,7 @@ def main():
         check("本插件仍在", owr.PLUGIN_ID in mgr.plugin_instances)
         check("本插件钩子未丢", hook_count(mod_name) >= 3, str(hook_count(mod_name)))
     else:
-        check("xmlfixer 目录存在", False, str(xml_root))
+        print("  -    跳过 xmlfixer 共存（未找到 peer 插件，可用 KIRA_XMLFIXER_DIR 指定）")
 
     print("[6] acc 协同")
     class FakeEngine:

@@ -34,6 +34,10 @@ sys.path.insert(0, REPO)
 from core.plugin import registry  # noqa: E402
 from core.plugin.handlers import EventType, event_handler_reg  # noqa: E402
 from core.plugin.manager import PluginManager  # noqa: E402
+try:  # 3.5.0+
+    from core.plugin.component_bindings import PluginComponentBindings  # noqa: E402
+except ImportError:  # 3.4.x and earlier
+    PluginComponentBindings = None
 
 PID = "output_word_replacer"
 PASS = 0
@@ -69,6 +73,8 @@ def main():
         shutil.copy(os.path.join(REPO, name), pdir / name)
 
     pm = PluginManager.__new__(PluginManager)
+    if PluginComponentBindings is not None:
+        pm.component_bindings = PluginComponentBindings(pm)
     pm.plugin_instances = {}
     pm.plugin_configs = {}
     pm.plugin_enabled = {PID: True}
